@@ -1,0 +1,459 @@
+import SwiftUI
+import AppKit
+import AuraNotchCore
+
+public struct NotchRootView: View {
+    @ObservedObject public var store: AuraNotchStore
+    public let geometry: ScreenNotchGeometry
+    public let onOpenStudioWindow: () -> Void
+
+    @State private var collapseWorkItem: DispatchWorkItem? = nil
+    @State private var cordPullOffset: CGFloat = 0
+
+    public init(
+        store: AuraNotchStore,
+        geometry: ScreenNotchGeometry,
+        onOpenStudioWindow: @escaping () -> Void
+    ) {
+        self.store = store
+        self.geometry = geometry
+        self.onOpenStudioWindow = onOpenStudioWindow
+    }
+
+    private var effectiveWidth: CGFloat {
+        if store.isExpanded {
+            return CGFloat(geometry.expandedWidth)
+        }
+        if store.activeLiveNotification != nil {
+            return CGFloat(min(geometry.expandedWidth, max(geometry.compactWidth + 140, 460)))
+        }
+        return CGFloat(geometry.compactWidth)
+    }
+
+    private var effectiveHeight: CGFloat {
+        if store.isExpanded {
+            return CGFloat(geometry.expandedHeight)
+        }
+        if store.activeLiveNotification != nil {
+            return CGFloat(max(geometry.compactHeight + 48, 78))
+        }
+        return CGFloat(geometry.compactHeight)
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            ZStack(alignment: .top) {
+                // Background & Shape
+                notchBackgroundShape
+                    .frame(width: effectiveWidth, height: effectiveHeight)
+
+                // Content Layer
+                VStack(spacing: 0) {
+                    if store.isExpanded {
+                        // Row 1: Top Notch Wing Row (Flanks the physical MacBook camera housing on Left & Right, leaving center cutout clear)
+                        expandedTopNotchWingBar
+                            .frame(height: max(34, CGFloat(geometry.compactHeight)))
+                            .padding(.horizontal, 22)
+
+                        // Row 2: Full-width Navigation Tab Dock (Positioned completely BELOW the physical camera housing so zero buttons are occluded)
+                        expandedTabNavigationBar
+                            .padding(.horizontal, 18)
+                            .padding(.top, 2)
+                            .padding(.bottom, 4)
+
+                        if let liveAlert = store.activeLiveNotification {
+                            liveNotificationStrip(liveAlert)
+                                .padding(.horizontal, 16)
+                                .padding(.bottom, 6)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+
+                        expandedTabStage
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 14)
+                            .padding(.top, 4)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if let liveAlert = store.activeLiveNotification {
+                        VStack(spacing: 4) {
+                            NotchCompactBarView(store: store, hardwareNotchWidth: geometry.hardwareNotchWidth)
+                                .frame(height: CGFloat(geometry.compactHeight))
+                            liveNotificationStrip(liveAlert)
+                                .padding(.horizontal, 14)
+                                .padding(.bottom, 8)
+                        }
+                    } else {
+                        NotchCompactBarView(store: store, hardwareNotchWidth: geometry.hardwareNotchWidth)
+                            .frame(width: CGFloat(geometry.compactWidth), height: CGFloat(geometry.compactHeight))
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
+                                    store.expandIsland()
+                                }
+                            }
+                    }
+                }
+                .frame(width: effectiveWidth, height: effectiveHeight, alignment: .top)
+                .clipShape(currentClipShape)
+            }
+            .onHover { hovering in
+                handleHoverChange(hovering)
+            }
+
+            // Optional Pull-Cord Pendulum Animation ("新增吊绳动画设置")
+            if store.settings.showPullCordAnimation {
+                pullCordHandle
+            }
+
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .environment(\.colorScheme, .dark)
+        .preferredColorScheme(.dark)
+        .animation(.spring(response: 0.30, dampingFraction: 0.83), value: store.isExpanded)
+        .animation(.spring(response: 0.30, dampingFraction: 0.83), value: store.activeLiveNotification)
+        .animation(.easeInOut(duration: 0.18), value: store.activeNotchTab)
+    }
+
+    // MARK: - Row 1: Top Notch Wing Bar (Strictly avoids the center physical camera housing)
+    private var expandedTopNotchWingBar: some View {
+        HStack(spacing: 0) {
+            // Left of Physical Camera Notch: Brand & Live Status Indicators
+            HStack(spacing: 8) {
+                HStack(spacing: 5) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(Color(hex: "#38BDF8"))
+                    Text("AuraNotch · 流光岛")
+                        .font(.system(size: 11, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.92))
+                }
+
+                // Live Pomodoro Pill
+                Button {
+                    store.activeNotchTab = .todoPomodoro
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: store.isPomodoroRunning ? "flame.fill" : "timer")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(Color(hex: "#F97316"))
+                        Text(store.formattedPomodoroTime)
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.88))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+
+                // Live Weather Pill
+                HStack(spacing: 3) {
+                    Image(systemName: store.weather.sfSymbol)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Color(hex: "#F59E0B"))
+                    Text("\(Int(store.weather.temperatureCelsius))°C")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // Center Hardware Camera Safe Cutout (Never place buttons here!)
+            Color.clear
+                .frame(width: geometry.hasPhysicalNotch ? CGFloat(geometry.hardwareNotchWidth + 24) : 24)
+
+            // Right of Physical Camera Notch: Utility Controls
+            HStack(spacing: 6) {
+                if store.settings.notchPetStyle != .none {
+                    Text(store.settings.notchPetStyle.emojiAvatar)
+                        .font(.system(size: 13))
+                        .scaleEffect(x: store.petMovingRight ? 1 : -1, y: 1)
+                        .help("灵动岛陪伴宠物：\(store.settings.notchPetStyle.title)")
+                }
+
+                Button {
+                    store.activeNotchTab = .shelfTools
+                    store.isCameraMirrorActive.toggle()
+                } label: {
+                    Image(systemName: store.isCameraMirrorActive ? "camera.fill" : "camera.aperture")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(store.isCameraMirrorActive ? Color(hex: "#EC4899") : .white.opacity(0.78))
+                        .padding(5)
+                        .background(Circle().fill(Color.white.opacity(0.09)))
+                }
+                .buttonStyle(.plain)
+                .help("前置摄像头美妆镜")
+
+                if store.settings.showPinButtonInNotch {
+                    Button {
+                        store.togglePinExpanded()
+                    } label: {
+                        Image(systemName: store.isPinnedExpanded ? "pin.fill" : "pin")
+                            .font(.system(size: 11))
+                            .foregroundStyle(store.isPinnedExpanded ? Color(hex: "#F59E0B") : .white.opacity(0.78))
+                            .padding(5)
+                            .background(Circle().fill(store.isPinnedExpanded ? Color(hex: "#F59E0B").opacity(0.24) : Color.white.opacity(0.09)))
+                    }
+                    .buttonStyle(.plain)
+                    .help(store.isPinnedExpanded ? "已锁定展开态（点击解除）" : "锁定灵动岛展开状态")
+                }
+
+                Button {
+                    onOpenStudioWindow()
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.white.opacity(0.82))
+                        .padding(5)
+                        .background(Circle().fill(Color.white.opacity(0.09)))
+                }
+                .buttonStyle(.plain)
+                .help("打开 AuraNotch · 流光岛主控制台")
+
+                Button {
+                    store.isPinnedExpanded = false
+                    store.collapseIslandIfNotPinned()
+                } label: {
+                    Image(systemName: "chevron.compact.up")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.7))
+                        .padding(5)
+                        .background(Circle().fill(Color.white.opacity(0.09)))
+                }
+                .buttonStyle(.plain)
+                .help("立即收起灵动岛")
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+
+    // MARK: - Row 2: Unobstructed Full-Width Tab Navigation Bar (Below Physical Notch)
+    private var expandedTabNavigationBar: some View {
+        HStack(spacing: 6) {
+            ForEach(NotchTab.allCases) { tab in
+                Button {
+                    store.activeNotchTab = tab
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: tab.sfSymbol)
+                            .font(.system(size: 11, weight: .bold))
+                        Text(tab.title)
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(store.activeNotchTab == tab ? .white : .white.opacity(0.68))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        Capsule()
+                            .fill(
+                                store.activeNotchTab == tab
+                                ? LinearGradient(
+                                    colors: [Color(hex: "#38BDF8").opacity(0.50), Color(hex: "#6366F1").opacity(0.50)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                                : LinearGradient(colors: [Color.white.opacity(0.06)], startPoint: .top, endPoint: .bottom)
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("切换到「\(tab.title)」")
+            }
+        }
+        .padding(3)
+        .background(
+            Capsule()
+                .fill(Color.white.opacity(0.04))
+                .overlay(
+                    Capsule()
+                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.8)
+                )
+        )
+    }
+
+    // MARK: - Expanded Tab Content Stage (With Horizontal Drag Gesture Switching)
+    private var expandedTabStage: some View {
+        Group {
+            switch store.activeNotchTab {
+            case .cockpit:
+                NotchCockpitTabView(store: store)
+            case .todoPomodoro:
+                NotchTodoPomodoroTabView(store: store)
+            case .music:
+                NotchMusicLyricsTabView(store: store)
+            case .shelfTools:
+                NotchFileShelfToolsTabView(store: store)
+            case .launchpad:
+                NotchLaunchpadTabView(store: store)
+            case .aiChat:
+                NotchAIChatTabView(store: store)
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 36)
+                .onEnded { value in
+                    if value.translation.width < -45 {
+                        store.selectNextNotchTab()
+                    } else if value.translation.width > 45 {
+                        store.selectPreviousNotchTab()
+                    }
+                }
+        )
+    }
+
+    // MARK: - Live Notification Banner Strip
+    private func liveNotificationStrip(_ alert: LiveNotificationPayload) -> some View {
+        let accent = Color(hex: alert.accentHex)
+        return HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(accent.opacity(0.24))
+                    .frame(width: 28, height: 28)
+                Image(systemName: alert.sfSymbol)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(accent)
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(alert.title)
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(alert.subtitle)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Button {
+                store.dismissLiveNotification()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(accent.opacity(0.16))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(accent.opacity(0.45), lineWidth: 1)
+                )
+        )
+    }
+
+    // MARK: - Pull-Cord Handle ("新增吊绳动画设置")
+    private var pullCordHandle: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.45), Color(hex: "#38BDF8").opacity(0.8)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .frame(width: 1.5, height: max(8, 12 + cordPullOffset))
+
+            Circle()
+                .fill(Color(hex: "#38BDF8"))
+                .frame(width: 7, height: 7)
+                .shadow(color: Color(hex: "#38BDF8").opacity(0.8), radius: 4)
+        }
+        .contentShape(Rectangle().inset(by: -8))
+        .onTapGesture {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.65)) {
+                cordPullOffset = 10
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.65)) {
+                    cordPullOffset = 0
+                }
+            }
+            if store.isExpanded {
+                store.isPinnedExpanded = false
+                store.collapseIslandIfNotPinned()
+            } else {
+                store.expandIsland()
+            }
+        }
+        .help("灵动吊绳：点击拉动快速展开/收起刘海岛")
+    }
+
+    // MARK: - Shape & Background
+    private var currentClipShape: AnyShape {
+        switch store.settings.morphology {
+        case .classicNotch:
+            return AnyShape(
+                MacBookNotchShape(
+                    topEarRadius: store.isExpanded ? 14 : 10,
+                    bottomCornerRadius: store.isExpanded ? 24 : 14
+                )
+            )
+        case .floatingCapsule:
+            return AnyShape(
+                RoundedRectangle(cornerRadius: store.isExpanded ? 24 : 18, style: .continuous)
+            )
+        case .minimalStrip:
+            return AnyShape(
+                RoundedRectangle(cornerRadius: store.isExpanded ? 20 : 10, style: .continuous)
+            )
+        }
+    }
+
+    private var notchBackgroundShape: some View {
+        NotchSurfaceBackground(
+            morphology: store.settings.morphology,
+            materialStyle: store.settings.materialStyle,
+            isExpanded: store.isExpanded
+        )
+        .clipShape(currentClipShape)
+        .overlay(
+            currentClipShape
+                .stroke(
+                    LinearGradient(
+                        colors: [
+                            Color.clear,
+                            Color.white.opacity(store.isExpanded ? 0.16 : 0.0),
+                            Color(hex: "#38BDF8").opacity(store.isExpanded && store.settings.materialStyle == .auroraGlow ? 0.45 : 0.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: store.isExpanded ? 0.9 : 0.0
+                )
+        )
+        .shadow(color: Color.black.opacity(store.isExpanded ? 0.52 : 0.18), radius: store.isExpanded ? 20 : 4, x: 0, y: store.isExpanded ? 6 : 2)
+    }
+
+    // MARK: - Responsive Hover Expand & Fast Debounced Collapse
+    private func handleHoverChange(_ hovering: Bool) {
+        collapseWorkItem?.cancel()
+        if hovering {
+            if store.settings.expandOnHover && !store.isExpanded {
+                store.expandIsland()
+            }
+        } else {
+            guard !store.isPinnedExpanded else { return }
+            let delaySeconds = Double(max(60, min(600, store.settings.collapseDebounceMs))) / 1000.0
+            let work = DispatchWorkItem {
+                Task { @MainActor in
+                    guard !store.isPinnedExpanded else { return }
+                    // Do not collapse if a modal sheet or file panel is currently presented
+                    if NSApp.modalWindow != nil || NSApp.windows.contains(where: { $0.isSheet && $0.isVisible }) {
+                        return
+                    }
+                    store.collapseIslandIfNotPinned()
+                }
+            }
+            collapseWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delaySeconds, execute: work)
+        }
+    }
+}
